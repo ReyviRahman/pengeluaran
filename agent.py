@@ -6,6 +6,7 @@ from google import genai
 from google.genai import types
 
 import config
+import memory
 from tools import TOOL_DECLARATIONS, TOOL_FUNCTIONS
 
 logger = logging.getLogger(__name__)
@@ -58,19 +59,32 @@ GENERATE_CONFIG = types.GenerateContentConfig(
     temperature=0.7,
 )
 
-def run_agent(history: list, user_message: str,
-            images: list[tuple[bytes, str]] | None = None) -> tuple[str, list]:
+def run_agent(
+    user_message: str,
+    chat_id: int | str | None = None,
+    history: list | None = None,
+    images: list[tuple[bytes, str]] | None = None,
+) -> tuple[str, list]:
     """Jalankan satu giliran percakapan.
 
     Args:
-        history: list of types.Content dari giliran-giliran sebelumnya
-        user_message: pesan user terbaru (sudah digabung buffer kalau dari WA)
-        images: daftar (bytes, mime) gambar dari customer untuk dibaca Gemini
+        user_message: pesan user terbaru (sudah digabung buffer kalau dari WA).
+        chat_id: ID chat Telegram. Jika diberikan, history akan dimuat dan
+            disimpan otomatis oleh memory.py.
+        history: list of types.Content dari giliran-giliran sebelumnya.
+            Digunakan jika chat_id tidak diberikan, misalnya untuk unit test.
+        images: daftar (bytes, mime) gambar dari customer untuk dibaca Gemini.
 
     Returns:
-        (jawaban_text, history_baru) -- history_baru sudah termasuk giliran ini,
-        siap disimpan oleh memory.py.
+        (jawaban_text, history_baru) -- history_baru sudah termasuk giliran ini.
     """
+    # Muat history dari memory jika chat_id tersedia, selain itu gunakan history
+    # yang diberikan (atau list kosong untuk unit test / pemanggilan manual).
+    if chat_id is not None:
+        base_history = memory.load_history(chat_id)
+    else:
+        base_history = list(history or [])
+
     # Konteks waktu di-inject sebagai konteks pesan, BUKAN ke system prompt,
     # supaya system prompt tetap statis (cache-friendly).
     now = datetime.now()
@@ -84,8 +98,9 @@ def run_agent(history: list, user_message: str,
     for img_bytes, mime in (images or []):
         parts.append(types.Part.from_bytes(data=img_bytes, mime_type=mime))
 
-    contents = list(history)
+    contents = list(base_history)
     contents.append(types.Content(role="user", parts=parts))
+    user_memory = types.Content(role="user", parts=[types.Part(text=user_message)])
 
     try:
         for _ in range(MAX_TOOL_ITERATIONS):
@@ -101,6 +116,10 @@ def run_agent(history: list, user_message: str,
             function_calls = response.function_calls or []
             if not function_calls:
                 # Tidak ada tool call -> ini jawaban final
+                if chat_id is not None:
+                    reply = response.text or FALLBACK_MESSAGE
+                    model_memory = types.Content(role="model", parts=[types.Part(text=reply)])
+                    memory.append_history(chat_id, [user_memory, model_memory])
                 return (response.text or FALLBACK_MESSAGE), contents
 
             # Eksekusi SEMUA function call di giliran ini, balikan hasilnya
@@ -121,6 +140,9 @@ def run_agent(history: list, user_message: str,
             contents.append(types.Content(role="user", parts=result_parts))
 
         # Loop habis tanpa jawaban text -> jangan biarkan customer digantung
+        if chat_id is not None:
+            model_memory = types.Content(role="model", parts=[types.Part(text=FALLBACK_MESSAGE)])
+            memory.append_history(chat_id, [user_memory, model_memory])
         return FALLBACK_MESSAGE, contents
 
     except Exception:

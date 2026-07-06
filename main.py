@@ -1,9 +1,11 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Header, HTTPException, Request
 
 import config
+import memory
 import telegram
 import tools
 
@@ -19,7 +21,21 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Lifespan handler untuk setup webhook saat startup."""
+    """Lifespan handler untuk setup database dan webhook saat startup."""
+    # Tunggu PostgreSQL ready dengan retry sederhana.
+    for attempt in range(10):
+        try:
+            memory.init_db()
+            break
+        except Exception as exc:
+            logger.warning(
+                "Gagal inisialisasi database (percobaan %d/10): %s", attempt + 1, exc
+            )
+            await asyncio.sleep(2 ** min(attempt, 4))
+    else:
+        logger.error("Tidak dapat terhubung ke database setelah 10 percobaan")
+        raise RuntimeError("Database memory tidak dapat diinisialisasi")
+
     await telegram.set_webhook()
     yield
 

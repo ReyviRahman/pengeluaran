@@ -30,7 +30,7 @@ def test_check_sheet_success():
 
     with patch("tools._get_sheet", return_value=sheet), patch.object(
         config, "GOOGLE_SHEET_ID", "sheet-id-123"
-    ), patch("telegram.set_webhook"):
+    ), patch("telegram.set_webhook"), patch("memory.init_db"):
         with TestClient(main.app) as client:
             response = client.get("/check-sheet")
 
@@ -45,7 +45,7 @@ def test_check_sheet_success():
 
 
 def test_check_sheet_missing_sheet_id():
-    with patch.object(config, "GOOGLE_SHEET_ID", ""), patch("telegram.set_webhook"):
+    with patch.object(config, "GOOGLE_SHEET_ID", ""), patch("telegram.set_webhook"), patch("memory.init_db"):
         with TestClient(main.app) as client:
             response = client.get("/check-sheet")
 
@@ -56,7 +56,7 @@ def test_check_sheet_missing_sheet_id():
 def test_check_sheet_open_failure():
     with patch("tools._get_sheet", side_effect=Exception("autentikasi gagal")), patch.object(
         config, "GOOGLE_SHEET_ID", "sheet-id-123"
-    ), patch("telegram.set_webhook"):
+    ), patch("telegram.set_webhook"), patch("memory.init_db"):
         with TestClient(main.app) as client:
             response = client.get("/check-sheet")
 
