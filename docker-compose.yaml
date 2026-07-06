@@ -19,7 +19,6 @@ services:
 
   app:
     build: .
-    container_name: belajar-ai-app
     restart: unless-stopped
     environment:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
