@@ -95,7 +95,7 @@ async def process_update(update_id: int, message: dict) -> None:
         return
 
     await send_chat_action(chat_id, "typing")
-    reply, _ = agent.run_agent([], text)
+    reply, _ = agent.run_agent(text, chat_id=chat_id)
     await send_message(chat_id, reply)
 
 

@@ -28,6 +28,8 @@ Project ini menerima pesan masuk dari Telegram Bot menggunakan webhook, lalu mem
    - `GEMINI_MODEL`: model Gemini yang digunakan, default `gemini-1.5-flash`.
    - `GOOGLE_SHEET_ID`: ID spreadsheet Google Sheets yang berisi data pengeluaran.
    - `GOOGLE_SHEET_NAME`: Nama worksheet/tab yang aktif, misalnya `Juli 2026`. Opsional; kosongkan untuk menggunakan worksheet pertama.
+   - `DATABASE_URL`: URL koneksi PostgreSQL untuk menyimpan riwayat percakapan. Default: `postgresql://postgres:postgres@db:5432/aipengeluaran`.
+   - `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`: Konfigurasi PostgreSQL saat dijalankan dengan Docker Compose.
 
 ## Konfigurasi Google Sheets
 
@@ -86,6 +88,17 @@ Bot akan menghitung total pengeluaran per tanggal di sisi server sehingga hasiln
 
 Jika ada beberapa data yang cocok, bot akan menampilkan daftarnya dan meminta kriteria yang lebih spesifik.
 
+## Memory Percakapan
+
+Bot menyimpan riwayat percakapan per `chat_id` ke PostgreSQL. Dengan memory ini, bot dapat mengingat konteks pesan-pesan sebelumnya dalam satu chat, misalnya:
+
+- User: `pengeluaran hari ini berapa?`
+- Bot: `Total pengeluaran hari ini Rp 50.000.`
+- User: `yang minggu lalu?`
+- Bot: (memahami bahwa user masih menanyakan pengeluaran)
+
+Riwayat disimpan hingga 20 pesan terakhir per chat. Gambar yang dikirim user tidak disimpan di database, hanya teks yang diingat.
+
 ## Menjalankan Aplikasi
 
 ```bash
@@ -104,11 +117,15 @@ Pada saat startup, aplikasi akan otomatis mendaftarkan webhook ke Telegram.
    cp .env.example .env
    ```
 
-3. Jalankan stack:
+3. Jalankan stack (termasuk service PostgreSQL):
 
    ```bash
    docker compose up -d
    ```
+
+   Docker Compose akan menjalankan dua service: `db` (PostgreSQL) dan `app`.
+   Service `app` menunggu database ready melalui healthcheck sebelum di-start.
+   Port PostgreSQL internal tetap `5432`. Ke host/server, database di-expose lewat `POSTGRES_PORT` (default `5433`) agar bisa diakses dari pgAdmin lokal tanpa bentrok dengan PostgreSQL lain.
 
 4. Cek health check:
 
@@ -127,6 +144,62 @@ Pada saat startup, aplikasi akan otomatis mendaftarkan webhook ke Telegram.
    ```bash
    docker compose down
    ```
+
+## Menghubungkan pgAdmin4 Lokal ke Database
+
+Jika kamu sudah menginstall pgAdmin4 di komputer, ikuti langkah berikut:
+
+1. Pastikan container PostgreSQL berjalan:
+
+   ```bash
+   docker compose ps
+   ```
+
+2. Buka pgAdmin4 di komputermu.
+
+3. Klik kanan **Servers → Register → Server**.
+
+4. Isi tab **General**:
+   - Name: `Belajar AI DB`
+
+5. Isi tab **Connection**:
+   - Host name/address: `localhost`
+   - Port: `5433` (atau nilai `POSTGRES_PORT` di `.env`)
+   - Maintenance database: `aipengeluaran`
+   - Username: `postgres` (atau nilai `POSTGRES_USER` di `.env`)
+   - Password: `postgres` (atau nilai `POSTGRES_PASSWORD` di `.env`)
+
+6. Klik **Save**. Database `aipengeluaran` akan muncul di bawah server, dengan tabel `messages` di schema `public`.
+
+## Menghubungkan pgAdmin4 Lokal ke Database Deploy
+
+Untuk opsi paling gampang, expose PostgreSQL dari server deploy dengan mapping:
+
+```text
+server_public_ip:5433 -> db_container:5432
+```
+
+Project ini sudah siap dengan konfigurasi berikut:
+
+```env
+DATABASE_URL=postgresql://postgres:password_kuat@db:5432/aipengeluaran
+POSTGRES_USER=postgres
+POSTGRES_PASSWORD=password_kuat
+POSTGRES_DB=aipengeluaran
+POSTGRES_PORT=5433
+```
+
+Di Coolify, set environment variable yang sama. Pastikan `POSTGRES_PASSWORD` diganti dengan password kuat.
+
+Di pgAdmin lokal, register server dengan:
+
+- Host name/address: IP server atau domain server
+- Port: `5433`
+- Maintenance database: `aipengeluaran`
+- Username: nilai `POSTGRES_USER`
+- Password: nilai `POSTGRES_PASSWORD`
+
+Catatan keamanan: cara ini membuka database ke jaringan luar. Batasi firewall/security group agar port `5433` hanya bisa diakses dari IP publik kamu jika memungkinkan.
 
 ## Endpoint
 
