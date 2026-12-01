@@ -18,6 +18,25 @@ import config
 logger = logging.getLogger(__name__)
 
 CREATE_TABLES_SQL = """
+CREATE TABLE IF NOT EXISTS telegram_updates (
+    update_id BIGINT PRIMARY KEY,
+    chat_id BIGINT NOT NULL,
+    body TEXT NOT NULL,
+    sent_at BIGINT,
+    reply TEXT,
+    state TEXT NOT NULL DEFAULT 'pending',
+    available_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS telegram_updates_pending ON telegram_updates (available_at)
+    WHERE state IN ('pending', 'ready');
+CREATE INDEX IF NOT EXISTS telegram_updates_sending ON telegram_updates (state)
+    WHERE state='sending';
+CREATE TABLE IF NOT EXISTS expense_operations (
+    update_id BIGINT REFERENCES telegram_updates,
+    operation_key TEXT NOT NULL,
+    result JSONB,
+    PRIMARY KEY (update_id, operation_key)
+);
 CREATE TABLE IF NOT EXISTS messages (
     id BIGSERIAL PRIMARY KEY,
     chat_id BIGINT NOT NULL,

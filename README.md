@@ -221,3 +221,12 @@ Kirim pesan ke bot Telegram kamu, lalu periksa log console. Pesan yang masuk aka
 
 - Jangan commit file `.env` ke repository.
 - `WEBHOOK_SECRET` bersifat opsional tapi sangat direkomendasikan untuk mencegah request palsu ke endpoint webhook.
+
+
+## Pemrosesan pesan di production
+
+Webhook menyimpan pesan di tabel PostgreSQL `telegram_updates` sebelum mengembalikan HTTP 200. Saat startup aplikasi membuat tabel antrean dan `expense_operations` lewat koneksi database yang sama dengan riwayat chat. Worker memproses antrean bersama satu per satu agar operasi di worksheet tidak saling mendahului. Pada pencatatan pertama, bot menambahkan kolom `ID Transaksi` setelah kolom terakhir yang terpakai. Pertahankan kolom ini agar worker bisa memeriksa hasil tulis setelah koneksi terputus.
+
+Balasan yang siap dikirim tersimpan di kolom `reply`. Jika koneksi gagal dibuka atau Telegram mengembalikan HTTP 429, worker mencoba mengirim balasan tersebut lagi. Status `delivery_unknown` berarti Telegram mungkin sudah menerima pesan. Worker menghentikan percobaan pengiriman untuk pesan itu agar pengguna tidak mendapat balasan ganda. Status `failed` berarti Telegram menolak pengiriman. Gunakan `update_id` untuk mencocokkan log dan melihat status pesan.
+
+Tes integrasi antrean menggunakan `TEST_DATABASE_URL` yang menunjuk ke PostgreSQL khusus pengujian. Jalankan `uv run pytest` untuk menjalankan rangkaian tes. Tes antrean membuat dan membersihkan skema sementara.
