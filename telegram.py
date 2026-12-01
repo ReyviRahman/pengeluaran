@@ -1,8 +1,9 @@
 import logging
-from datetime import datetime, timezone
 
 import httpx
 
+import asyncio
+import inbox
 import agent
 import config
 
@@ -18,34 +19,6 @@ logger = logging.getLogger(__name__)
 TELEGRAM_API_BASE = f"https://api.telegram.org/bot{config.TELEGRAM_BOT_TOKEN}"
 
 
-def log_message(update_id: int, message: dict) -> None:
-    """Mencatat pesan masuk ke log console."""
-    chat = message.get("chat", {})
-    sender = message.get("from", {})
-    text = message.get("text", "")
-    date_ts = message.get("date")
-
-    received_at = datetime.now(timezone.utc).isoformat()
-    sent_at = None
-    if date_ts:
-        sent_at = datetime.fromtimestamp(date_ts, tz=timezone.utc).isoformat()
-
-    log_entry = {
-        "update_id": update_id,
-        "message_id": message.get("message_id"),
-        "chat_id": chat.get("id"),
-        "chat_type": chat.get("type"),
-        "user_id": sender.get("id"),
-        "username": sender.get("username"),
-        "first_name": sender.get("first_name"),
-        "text": text,
-        "sent_at": sent_at,
-        "received_at": received_at,
-    }
-
-    logger.info("Pesan masuk: %s", log_entry)
-
-
 async def send_message(chat_id: int, text: str) -> None:
     """Mengirim pesan balasan ke Telegram."""
     url = f"{TELEGRAM_API_BASE}/sendMessage"
@@ -54,18 +27,11 @@ async def send_message(chat_id: int, text: str) -> None:
         "text": text,
     }
 
-    try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.post(url, json=payload)
-            response.raise_for_status()
-            result = response.json()
-
-        if not result.get("ok"):
-            logger.error("Gagal kirim pesan: %s", result)
-        else:
-            logger.info("Pesan balasan terkirim ke chat %s", chat_id)
-    except Exception as exc:
-        logger.error("Error saat kirim pesan ke Telegram: %s", exc)
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        response = await client.post(url, json=payload)
+        response.raise_for_status()
+        if not response.json().get("ok"):
+            raise ValueError("Telegram belum mengonfirmasi pengiriman")
 
 
 async def send_chat_action(chat_id: int, action: str) -> None:
@@ -84,19 +50,65 @@ async def send_chat_action(chat_id: int, action: str) -> None:
         logger.error("Error saat kirim chat action ke Telegram: %s", exc)
 
 
-async def process_update(update_id: int, message: dict) -> None:
-    """Mencatat pesan dan mengirim balasan melalui Gemini."""
-    log_message(update_id, message)
+def process_next() -> bool:
+    with inbox.next_job() as job:
+        if job is None:
+            return False
+        uid = job["update_id"]
+        if job["state"] == "pending":
+            try:
+                previous = inbox.operations(uid)
+                if previous:
+                    # A worker stopped after reserving a mutation. Reconcile the
+                    # receipt without asking Gemini to plan new writes.
+                    results = [agent.recover_operation(uid, op["operation_key"], op["result"])
+                               for op in previous]
+                    reply = agent.receipt(results) + "\nProses sempat terputus. Periksa hasil tiap item."
+                else:
+                    asyncio.run(send_chat_action(job["chat_id"], "typing"))
+                    reply, _ = agent.run_agent(job["body"], chat_id=job["chat_id"],
+                                               update_id=uid, sent_at=job["sent_at"])
+                inbox.save_reply(job, reply)
+            except Exception:
+                inbox.checkpoint(uid, "pending", delay=10)
+                raise
+        else:
+            reply = job["reply"]
 
-    chat_id = message.get("chat", {}).get("id")
-    text = message.get("text", "")
+        if not inbox.begin_delivery(uid):
+            return True
+        try:
+            asyncio.run(send_message(job["chat_id"], reply[:4096]))
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            inbox.checkpoint(uid, "ready", delay=10)
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if status == 429:
+                delay = exc.response.json().get("parameters", {}).get("retry_after", 10)
+                inbox.checkpoint(uid, "ready", delay=max(1, delay))
+            else:
+                state = "failed" if 400 <= status < 500 else "delivery_unknown"
+                inbox.checkpoint(uid, state)
+                logger.error("update_id=%s sendMessage HTTP %s state=%s", uid, status, state)
+        except Exception as exc:
+            inbox.checkpoint(uid, "delivery_unknown")
+            logger.error("update_id=%s hasil pengiriman belum pasti (%s)", uid, type(exc).__name__)
+        else:
+            inbox.checkpoint(uid, "sent")
+        return True
 
-    if not chat_id or not text:
-        return
 
-    await send_chat_action(chat_id, "typing")
-    reply, _ = agent.run_agent(text, chat_id=chat_id)
-    await send_message(chat_id, reply)
+async def run_worker(stop):
+    while not stop.is_set():
+        try:
+            if await asyncio.to_thread(process_next):
+                continue
+        except Exception:
+            logger.exception("Worker Telegram gagal memproses antrean")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=1)
+        except TimeoutError:
+            pass
 
 
 async def set_webhook() -> dict | None:

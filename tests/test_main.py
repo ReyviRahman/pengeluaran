@@ -7,8 +7,16 @@ os.environ.setdefault("WEBHOOK_URL", "https://example.com")
 
 from fastapi.testclient import TestClient
 
+import pytest
+
 import config
 import main
+
+
+@pytest.fixture(autouse=True)
+def local_worker():
+    with patch("telegram.run_worker"):
+        yield
 
 
 def _make_mock_sheet():

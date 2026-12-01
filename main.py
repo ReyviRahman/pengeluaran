@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Header, HTTPException, Request
 
+import inbox
 import config
 import memory
 import telegram
@@ -37,7 +38,13 @@ async def lifespan(app: FastAPI):
         raise RuntimeError("Database memory tidak dapat diinisialisasi")
 
     await telegram.set_webhook()
-    yield
+    stop = asyncio.Event()
+    worker = asyncio.create_task(telegram.run_worker(stop))
+    try:
+        yield
+    finally:
+        stop.set()
+        await worker
 
 
 app = FastAPI(title="Belajar AI Telegram Bot", lifespan=lifespan)
@@ -73,7 +80,14 @@ async def webhook(
     if not message:
         return {"ok": True}
 
-    await telegram.process_update(update_id, message)
+    chat_id = message.get("chat", {}).get("id")
+    body = message.get("text")
+    if not chat_id or not body:
+        return {"ok": True}
+    if type(update_id) is not int:
+        raise HTTPException(status_code=400, detail="update_id tidak valid")
+    await asyncio.to_thread(inbox.enqueue, update_id, chat_id, body, message.get("date"))
+    logger.info("Webhook diterima update_id=%s", update_id)
     return {"ok": True}
 
 

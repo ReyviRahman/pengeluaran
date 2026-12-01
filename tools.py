@@ -41,6 +41,7 @@ def _get_sheet():
     )
 
     client = gspread.authorize(creds)
+    client.set_timeout((5, 30))
     spreadsheet = client.open_by_key(config.GOOGLE_SHEET_ID)
     if config.GOOGLE_SHEET_NAME:
         return spreadsheet.worksheet(config.GOOGLE_SHEET_NAME)
@@ -121,7 +122,7 @@ def get_expenses(filter_date: Optional[str] = None, keyword: Optional[str] = Non
 
     try:
         sheet = _get_sheet()
-        records = sheet.get_all_records()
+        records = sheet.get_all_records(expected_headers=[], numericise_ignore=["all"])
     except Exception as exc:
         logger.exception("Gagal membaca Google Sheets")
         return {"error": f"Gagal membaca spreadsheet: {exc}"}
@@ -135,6 +136,9 @@ def get_expenses(filter_date: Optional[str] = None, keyword: Optional[str] = Non
     col_tgl = _find_column(headers, "Tgl", "Tanggal", "Date", "Tgl.")
     col_keterangan = _find_column(headers, "Keterangan", "Ket", "Deskripsi", "Detail")
     col_pengeluaran = _find_column(headers, "Pengeluaran", "Jumlah", "Nominal", "Harga", "Total", "Biaya")
+
+    if filter_date and not col_tgl:
+        return {"error": "Kolom tanggal tidak ditemukan."}
 
     if not col_pengeluaran:
         logger.error("Kolom Pengeluaran tidak ditemukan. Header: %s", headers)
@@ -172,7 +176,7 @@ def get_expenses(filter_date: Optional[str] = None, keyword: Optional[str] = Non
     }
 
 
-def add_expense(keterangan: str, jumlah: float, tanggal: Optional[str] = None) -> dict:
+def add_expense(keterangan: str, jumlah: float, tanggal: Optional[str] = None, *, transaction_id: str | None = None) -> dict:
     """Tambahkan satu baris pengeluaran ke Google Sheets.
 
     Args:
@@ -213,7 +217,16 @@ def add_expense(keterangan: str, jumlah: float, tanggal: Optional[str] = None) -
 
     try:
         # Pastikan urutan kolom sesuai header
-        row = ["", "", ""]
+        if transaction_id and "ID Transaksi" not in headers:
+            # A summary formula may occupy a column with an empty header.
+            column = max(map(len, sheet.get_all_values()), default=len(headers)) + 1
+            if column > sheet.col_count:
+                sheet.add_cols(column - sheet.col_count)
+            sheet.update_cell(1, column, "ID Transaksi")
+            headers += [""] * (column - len(headers) - 1) + ["ID Transaksi"]
+        row = [""] * len(headers)
+        if transaction_id:
+            row[headers.index("ID Transaksi")] = transaction_id
         for idx, header in enumerate(headers):
             if header.strip().lower() == col_tgl.strip().lower():
                 row[idx] = tanggal
@@ -224,7 +237,7 @@ def add_expense(keterangan: str, jumlah: float, tanggal: Optional[str] = None) -
         sheet.append_row(row, value_input_option="USER_ENTERED")
     except Exception as exc:
         logger.exception("Gagal menulis ke Google Sheets")
-        return {"error": f"Gagal menambahkan pengeluaran: {exc}"}
+        return {"error": f"Gagal menambahkan pengeluaran: {exc}", "uncertain": True}
 
     return {
         "success": True,
@@ -235,6 +248,14 @@ def add_expense(keterangan: str, jumlah: float, tanggal: Optional[str] = None) -
             "Pengeluaran": jumlah,
         },
     }
+
+
+def transaction_exists(transaction_id: str) -> bool:
+    sheet = _get_sheet()
+    headers = sheet.row_values(1)
+    if "ID Transaksi" not in headers:
+        return False
+    return transaction_id in sheet.col_values(headers.index("ID Transaksi") + 1)
 
 
 def get_balance() -> dict:
@@ -285,7 +306,7 @@ def get_expense_summary() -> dict:
 
     try:
         sheet = _get_sheet()
-        records = sheet.get_all_records()
+        records = sheet.get_all_records(expected_headers=[], numericise_ignore=["all"])
     except Exception as exc:
         logger.exception("Gagal membaca Google Sheets")
         return {"error": f"Gagal membaca spreadsheet: {exc}"}
@@ -411,7 +432,7 @@ def delete_expense(filter_date: Optional[str] = None, keyword: Optional[str] = N
         sheet.delete_rows(match["row"])
     except Exception as exc:
         logger.exception("Gagal menghapus baris di Google Sheets")
-        return {"error": f"Gagal menghapus data: {exc}"}
+        return {"error": f"Gagal menghapus data: {exc}", "uncertain": True}
 
     return {
         "success": True,
