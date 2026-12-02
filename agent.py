@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 
 import config
 import memory
@@ -37,7 +37,8 @@ HARI = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
 BULAN = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli",
         "Agustus", "September", "Oktober", "November", "Desember"]
 MAX_TOOL_ITERATIONS = 5
-FALLBACK_MESSAGE = ("Mohon maaf kak, Telegram kami sedang ada sedikit kendala🙏")
+FALLBACK_MESSAGE = "Bot belum berhasil menyelesaikan permintaan ini."
+GEMINI_BUSY_MESSAGE = "Google Gemini sedang sibuk. Coba kirim pesan ini lagi sebentar lagi."
 
 def render_system_prompt() -> str:
     """Baca prompts/system.md dan isi template variables.
@@ -204,11 +205,17 @@ def run_agent(
     mutations = {}
     try:
         for _ in range(MAX_TOOL_ITERATIONS):
-            response = get_client().models.generate_content(
-                model=config.GEMINI_MODEL,
-                contents=contents,
-                config=GENERATE_CONFIG,
-            )
+            try:
+                response = get_client().models.generate_content(
+                    model=config.GEMINI_MODEL,
+                    contents=contents,
+                    config=GENERATE_CONFIG,
+                )
+            except errors.ServerError as exc:
+                if exc.code != 503:
+                    raise
+                logger.warning("Gemini 503 untuk update_id=%s", update_id)
+                return finish(receipt(mutations.values()) or GEMINI_BUSY_MESSAGE)
 
             candidate = response.candidates[0]
             contents.append(candidate.content)  # simpan giliran model (text/function call)
