@@ -60,3 +60,22 @@ def test_run_agent_saves_original_user_message_to_memory():
     assert "[Konteks:" not in saved_contents[0].parts[0].text
     assert saved_contents[1].role == "model"
     assert saved_contents[1].parts[0].text == "Halo Rey! Ada yang bisa dibantu?"
+
+
+def test_gemini_503_before_tool_reports_provider():
+    with patch("agent.get_client") as client:
+        client.return_value.models.generate_content.side_effect = agent.errors.ServerError(503, {})
+        reply, _ = agent.run_agent("kopi 10k")
+    assert "Google Gemini sedang sibuk" in reply
+    assert "lagi" in reply
+
+
+def test_gemini_503_after_write_returns_receipt():
+    response = _make_text_response("")
+    response.function_calls = [SimpleNamespace(name="add_expense", args={"keterangan": "kopi", "jumlah": 10000})]
+    write = MagicMock(return_value={"success": True, "message": "Kopi Rp10.000 sudah tercatat."})
+    with patch("agent.get_client") as client, patch.dict(agent.TOOL_FUNCTIONS, add_expense=write):
+        client.return_value.models.generate_content.side_effect = [response, agent.errors.ServerError(503, {})]
+        reply, _ = agent.run_agent("kopi 10k")
+    write.assert_called_once()
+    assert reply == "Kopi Rp10.000 sudah tercatat."
